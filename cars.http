@@ -1,0 +1,85 @@
+@cars = http://localhost:8080/api/cars
+
+### Создать автомобиль. Сохраняем id для следующих запросов
+POST {{cars}}
+Content-Type: application/json
+
+{
+  "brand": "Kia",
+  "model": "Rio",
+  "year": 2021,
+  "registrationNumber": "А123ВС77",
+  "carClass": "Economy",
+  "dailyRate": 2500.50
+}
+
+> {% client.global.set("carId", response.body.id); %}
+
+### Найти свободные машины
+GET {{cars}}?brand=Kia&carClass=Economy&startDate=2030-07-01&endDate=2030-07-05
+
+### Прочитать карточку
+GET {{cars}}/{{carId}}
+
+### Изменить стоимость аренды
+PUT {{cars}}/{{carId}}
+Content-Type: application/json
+
+{
+  "brand": "Kia",
+  "model": "Rio",
+  "year": 2021,
+  "registrationNumber": "А123ВС77",
+  "carClass": "Economy",
+  "dailyRate": 2800
+}
+
+### Проверить доступность на сегодня
+GET {{cars}}/{{carId}}/status
+
+### Отправить на обслуживание
+PATCH {{cars}}/{{carId}}/status
+Content-Type: application/json
+
+{
+  "status": "MAINTENANCE"
+}
+
+### Во время обслуживания available будет false
+GET {{cars}}/{{carId}}/status?startDate=2030-07-01&endDate=2030-07-05
+
+### Вернуть в прокат
+PATCH {{cars}}/{{carId}}/status
+Content-Type: application/json
+
+{
+  "status": "AVAILABLE"
+}
+
+### 409 — этот номер уже занят
+POST {{cars}}
+Content-Type: application/json
+
+{
+  "brand": "Lada",
+  "model": "Vesta",
+  "year": 2023,
+  "registrationNumber": "а 123 вс-77",
+  "carClass": "Economy",
+  "dailyRate": 2100
+}
+
+### 400 — неполная карточка и отрицательная цена
+POST {{cars}}
+Content-Type: application/json
+
+{
+  "brand": "Lada",
+  "dailyRate": -100
+}
+
+### 204 — удалить автомобиль
+DELETE {{cars}}/{{carId}}
+
+### 404 — автомобиль уже удалён
+GET {{cars}}/{{carId}}
