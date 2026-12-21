@@ -1,6 +1,6 @@
 # Аренда автомобилей
 
-Лабораторная работа № 2, вариант 6. Сервис хранит автомобили, статусы, клиентов и аренды в PostgreSQL. Для работы с данными используются Spring Data JPA и Hibernate.
+Лабораторная работа № 3, вариант 6. PostgreSQL хранит данные об автомобилях, клиентах и аренде. В Redis сервис кэширует карточки автомобилей и общий список машин.
 
 ## Запуск
 
@@ -16,17 +16,63 @@ docker compose up -d --wait
 
 В Linux и macOS после установки `DB_PASSWORD` используйте `docker compose up -d --wait` и `./mvnw spring-boot:run`.
 
-Приложение доступно на `http://localhost:8080`. PostgreSQL слушает `127.0.0.1:55432`, имя базы и пользователь по умолчанию — `car_rental`. Порт можно изменить через `DB_PORT`. Команда `docker compose down` останавливает базу с сохранением тома.
+Приложение доступно на `http://localhost:8080`. PostgreSQL слушает `127.0.0.1:55432`, имя базы и пользователь по умолчанию — `car_rental`. Redis доступен на `127.0.0.1:56379`. Порты можно изменить через `DB_PORT` и `REDIS_PORT`. После `docker compose down` данные PostgreSQL остаются в томе, кэш при следующем запуске заполняется заново.
 
 Для уже установленного PostgreSQL задайте `DB_URL` (например, `jdbc:postgresql://localhost:5432/car_rental`), `DB_USER` и `DB_PASSWORD`. База должна существовать. Пользователю нужны права на создание таблиц и расширения `btree_gist`, если оно ещё не установлено. При запуске Flyway применяет [миграции](src/main/resources/db/migration), а Hibernate сверяет их с сущностями.
 
+Для подключения к своему Redis задайте `REDIS_HOST`, `REDIS_PORT` и при необходимости `REDIS_PASSWORD`.
+
 ## Проверка
 
-`.\mvnw.cmd clean verify` в Windows или `./mvnw clean verify` в Linux и macOS запускает тесты в отдельном PostgreSQL через Testcontainers. Для этого достаточно запущенного Docker.
+`.\mvnw.cmd clean verify` в Windows или `./mvnw clean verify` в Linux и macOS запускает тесты с отдельными контейнерами PostgreSQL и Redis через Testcontainers. Для этого достаточно запущенного Docker.
 
-Для проверки без Docker выделите пустую тестовую базу и задайте `TEST_DB_URL`, `TEST_DB_USER`, `TEST_DB_PASSWORD` и `TEST_DB_DRIVER=org.postgresql.Driver`. При повторном запуске используйте новую пустую базу.
+Без Docker можно использовать отдельные тестовые базы. Для PostgreSQL задайте `TEST_DB_URL`, `TEST_DB_USER`, `TEST_DB_PASSWORD` и `TEST_DB_DRIVER=org.postgresql.Driver`. Для Redis укажите `TEST_REDIS_HOST`, `TEST_REDIS_PORT` (по умолчанию `6379`) и при необходимости `TEST_REDIS_PASSWORD`. Для каждого запуска нужны чистые тестовые базы.
 
 Примеры в [cars.http](cars.http) и [rentals.http](rentals.http) выполняются по порядку в HTTP-клиенте IntelliJ IDEA. Если тестовый клиент или автомобиль уже существует, измените почту, номер удостоверения и номер машины в примере.
+
+## Кэширование в Redis
+
+Сервис использует Cache-Aside. При первом чтении он получает данные из PostgreSQL и записывает ответ в Redis. Повторный запрос до истечения срока хранения возвращает сохранённый результат. Чтение не продлевает срок жизни ключа (TTL).
+
+| Запрос | Ключ | TTL |
+| --- | --- | --- |
+| `GET /api/cars/{id}` | `rip6:car:{id}` | 10 минут |
+| `GET /api/cars` без фильтров | `rip6:cars` | 1 минута |
+
+Ответ хранится целиком в виде строки JSON. Это позволяет за одно чтение получить карточку или список в нужном порядке. Время жизни задают параметры `cache.*-ttl` в [application.properties](src/main/resources/application.properties).
+
+- Карточка меняется редко. Состав каталога меняется при добавлении или удалении любой машины, поэтому его TTL короче. Создание, редактирование и удаление машины сбрасывают ключи карточки и каталога.
+- Фильтры, технический статус и доступность на выбранные даты проверяются в PostgreSQL. При бронировании сервис блокирует строку автомобиля и проверяет занятость ещё раз.
+
+Ключи удаляются после успешного завершения транзакции. При откате прежние данные остаются в кэше. На время чтения из базы сервис ставит метку на 5 секунд. Если за это время запись изменилась и метку удалили, запоздалый ответ не попадёт в кэш.
+
+При недоступности Redis сервис работает с PostgreSQL. Если во время сбоя ключ не удалось удалить, в нём может остаться старое значение до истечения TTL.
+
+### Как проверить кэш
+
+Во втором окне PowerShell из корня проекта задайте тот же `DB_PASSWORD`. Создайте машину и дважды запросите её карточку.
+
+```powershell
+$api = 'http://localhost:8080/api'
+$n = Get-Random -Minimum 100000 -Maximum 999999
+$data = @{brand='Kia'; model='Rio'; year=2021; registrationNumber="K$n"; carClass='Economy'; dailyRate=2500}
+$car = Invoke-RestMethod "$api/cars" -Method Post -ContentType 'application/json' -Body ($data | ConvertTo-Json)
+$id = $car.id
+Invoke-RestMethod "$api/cars/$id"
+Invoke-RestMethod "$api/cars/$id"
+docker compose exec -T redis redis-cli GET "rip6:car:$id"
+docker compose exec -T redis redis-cli TTL "rip6:car:$id"
+```
+
+В Redis появятся данные автомобиля и оставшееся время жизни в секундах. Измените тариф и проверьте ключ до следующего GET.
+
+```powershell
+$data.dailyRate = 2700
+Invoke-RestMethod "$api/cars/$id" -Method Put -ContentType 'application/json' -Body ($data | ConvertTo-Json)
+docker compose exec -T redis redis-cli TTL "rip6:car:$id"
+```
+
+Ответ `-2` означает, что ключ удалён. Следующий GET вернёт тариф 2700 и снова заполнит кэш.
 
 ## REST API
 

@@ -1,8 +1,10 @@
 package ru.bmstu.rip.carrental.service;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import ru.bmstu.rip.carrental.cache.RedisCache;
 import ru.bmstu.rip.carrental.dto.request.CarRequest;
 import ru.bmstu.rip.carrental.dto.response.CarResponse;
 import ru.bmstu.rip.carrental.dto.response.CarStatusResponse;
@@ -14,8 +16,10 @@ import ru.bmstu.rip.carrental.exception.ConflictException;
 import ru.bmstu.rip.carrental.repository.CarRepository;
 import ru.bmstu.rip.carrental.repository.CarStatusRepository;
 import ru.bmstu.rip.carrental.repository.RentalRepository;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.Year;
 import java.util.List;
@@ -27,16 +31,24 @@ import static ru.bmstu.rip.carrental.entity.CarStatus.State.MAINTENANCE;
 @Service
 @Transactional(readOnly = true)
 public class CarService {
+    private static final String CATALOG = "rip6:cars";
     private final CarRepository cars;
     private final CarStatusRepository statuses;
     private final RentalRepository rentals;
     private final Clock clock;
+    private final RedisCache cache;
+    @Value("${cache.car-ttl}")
+    private Duration carTtl;
+    @Value("${cache.catalog-ttl}")
+    private Duration catalogTtl;
 
-    public CarService(CarRepository cars, CarStatusRepository statuses, RentalRepository rentals, Clock clock) {
+    public CarService(CarRepository cars, CarStatusRepository statuses, RentalRepository rentals,
+                      Clock clock, RedisCache cache) {
         this.cars = cars;
         this.statuses = statuses;
         this.rentals = rentals;
         this.clock = clock;
+        this.cache = cache;
     }
 
     @Transactional
@@ -45,6 +57,7 @@ public class CarService {
         Car car = cars.save(new Car(request.brand().strip(), request.model().strip(), request.year(),
                 request.registrationNumber(), request.carClass().strip(), request.dailyRate()));
         statuses.save(new CarStatus(car, clock.instant()));
+        cache.evictAfterCommit(carKey(car.getId()), CATALOG);
         return CarResponse.from(car);
     }
 
@@ -54,17 +67,28 @@ public class CarService {
         checkCar(request, id);
         car.update(request.brand().strip(), request.model().strip(), request.year(),
                 request.registrationNumber(), request.carClass().strip(), request.dailyRate());
+        cache.evictAfterCommit(carKey(id), CATALOG);
         return CarResponse.from(car);
     }
 
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
     public CarResponse get(long id) {
-        return CarResponse.from(requireCar(id));
+        checkId(id);
+        return cache.get(carKey(id), carTtl, new TypeReference<>() {}, () -> CarResponse.from(requireCar(id)));
     }
 
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
     public List<CarResponse> findAll(String brand, String carClass, LocalDate startDate, LocalDate endDate) {
         if (startDate != null || endDate != null) {
             DateRange.validate(startDate, endDate);
         }
+        if (brand == null && carClass == null && startDate == null) {
+            return cache.get(CATALOG, catalogTtl, new TypeReference<>() {}, () -> search(null, null, null, null));
+        }
+        return search(brand, carClass, startDate, endDate);
+    }
+
+    private List<CarResponse> search(String brand, String carClass, LocalDate startDate, LocalDate endDate) {
         return cars.search(normalize(brand), normalize(carClass), startDate, endDate).stream()
                 .map(CarResponse::from)
                 .toList();
@@ -75,6 +99,7 @@ public class CarService {
         Car car = lockCar(id);
         checkNoReservations(id);
         car.archive();
+        cache.evictAfterCommit(carKey(id), CATALOG);
     }
 
     public CarStatusResponse getStatus(long id, LocalDate startDate, LocalDate endDate) {
@@ -118,6 +143,10 @@ public class CarService {
         if (rentals.hasBookingAfter(carId, LocalDate.now(clock))) {
             throw new ConflictException("У автомобиля есть текущая или будущая бронь");
         }
+    }
+
+    private String carKey(long id) {
+        return "rip6:car:" + id;
     }
 
     private Car requireCar(long id) {
