@@ -4,5 +4,7 @@
 *.xml text eol=lf
 *.properties text eol=lf
 *.http text eol=lf
+*.sql text eol=lf
+*.yaml text eol=lf
 /mvnw text eol=lf
 /mvnw.cmd text eol=crlf

@@ -14,7 +14,7 @@ public record CarResponse(
         BigDecimal dailyRate
 ) {
     public static CarResponse from(Car car) {
-        return new CarResponse(car.id(), car.brand(), car.model(), car.year(),
-                car.registrationNumber(), car.carClass(), car.dailyRate());
+        return new CarResponse(car.getId(), car.getBrand(), car.getModel(), car.getYear(),
+                car.getRegistrationNumber(), car.getCarClass(), car.getDailyRate());
     }
 }

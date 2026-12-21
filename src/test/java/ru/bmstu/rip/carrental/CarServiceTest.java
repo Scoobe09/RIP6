@@ -2,79 +2,113 @@ package ru.bmstu.rip.carrental;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.support.TransactionTemplate;
 import ru.bmstu.rip.carrental.dto.request.CarRequest;
+import ru.bmstu.rip.carrental.dto.request.CustomerRequest;
+import ru.bmstu.rip.carrental.dto.request.RentalRequest;
 import ru.bmstu.rip.carrental.entity.CarStatus;
 import ru.bmstu.rip.carrental.exception.CarNotFoundException;
 import ru.bmstu.rip.carrental.exception.ConflictException;
-import ru.bmstu.rip.carrental.repository.InMemoryCarRepository;
+import ru.bmstu.rip.carrental.repository.CarRepository;
+import ru.bmstu.rip.carrental.repository.CarStatusRepository;
 import ru.bmstu.rip.carrental.service.CarService;
+import ru.bmstu.rip.carrental.service.RentalService;
 
 import java.math.BigDecimal;
 import java.time.Clock;
-import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class CarServiceTest {
-    private final Clock clock = Clock.fixed(Instant.parse("2026-03-01T10:00:00Z"), ZoneOffset.UTC);
-    private final CarService service = new CarService(new InMemoryCarRepository(), clock);
-    private final LocalDate today = LocalDate.now(clock);
-    private final LocalDate tomorrow = today.plusDays(1);
-    private final BigDecimal rate = new BigDecimal("3000.00");
-    private long id;
+class CarServiceTest extends PostgresTest {
+    @Autowired private CarService cars;
+    @Autowired private RentalService rentals;
+    @Autowired private CarRepository repository;
+    @Autowired private CarStatusRepository statuses;
+    @Autowired private TransactionTemplate transactions;
+    @Autowired private Clock clock;
+    private LocalDate today;
 
     @BeforeEach
-    void addCar() {
-        id = service.create(new CarRequest("Lada", "Vesta", 2024, "М123АА77", "Economy", rate)).id();
+    void prepare() {
+        today = LocalDate.now(clock);
+    }
+
+    private long createCar(String number) {
+        return cars.create(new CarRequest("Lada", "Vesta", 2024, number, "Economy", new BigDecimal("3000.00"))).id();
+    }
+
+    private long customer(long id) {
+        return rentals.createCustomer(new CustomerRequest("Анна", "test" + id + "@example.com", "TEST" + id)).id();
+    }
+
+    @Test
+    void carAndStatusAreRolledBackTogether() {
+        AtomicLong id = new AtomicLong();
+        transactions.executeWithoutResult(tx -> {
+            id.set(createCar("А011ТТ77"));
+            repository.flush();
+            assertTrue(statuses.existsById(id.get()));
+            tx.setRollbackOnly();
+        });
+        assertFalse(repository.existsById(id.get()));
+        assertFalse(statuses.existsById(id.get()));
     }
 
     @Test
     void overlappingReservationsAreRejectedButAdjacentOnesAreAllowed() {
+        long car = createCar("А012ТТ77");
+        long customer = customer(car);
+        LocalDate start = today.plusDays(1);
         LocalDate end = today.plusDays(4);
-        assertEquals(rate, service.reserve(id, tomorrow, end));
-        assertTrue(service.getStatus(id, null, null).available());
-        assertFalse(service.getStatus(id, today, tomorrow.plusDays(1)).available());
-        assertTrue(service.findAll(null, null, tomorrow, end).isEmpty());
-
-        assertThrows(ConflictException.class, () -> service.reserve(id, tomorrow, end));
-        assertThrows(ConflictException.class, () -> service.reserve(id, today, end.plusDays(1)));
-        assertThrows(ConflictException.class, () -> service.reserve(id, end.minusDays(1), end.plusDays(1)));
-        assertEquals(rate, service.reserve(id, today, tomorrow));
-        assertEquals(rate, service.reserve(id, end, end.plusDays(1)));
+        rentals.create(new RentalRequest(customer, car, start, end));
+        assertTrue(cars.getStatus(car, null, null).available());
+        assertFalse(cars.getStatus(car, today, start.plusDays(1)).available());
+        assertThrows(ConflictException.class, () -> rentals.create(new RentalRequest(customer, car, today, end.plusDays(1))));
+        assertThrows(ConflictException.class, () -> rentals.create(new RentalRequest(customer, car, end.minusDays(1), end.plusDays(1))));
+        rentals.create(new RentalRequest(customer, car, today, start));
+        rentals.create(new RentalRequest(customer, car, end, end.plusDays(1)));
     }
 
     @Test
-    void activeReservationBlocksMaintenanceAndDeletionUntilRelease() {
-        service.reserve(id, today, tomorrow);
-        assertFalse(service.getStatus(id, null, null).available());
-        assertThrows(ConflictException.class, () -> service.changeStatus(id, CarStatus.State.MAINTENANCE));
-        assertThrows(ConflictException.class, () -> service.delete(id));
-
-        service.release(id, today, tomorrow);
-        assertTrue(service.getStatus(id, today, tomorrow).available());
-        service.changeStatus(id, CarStatus.State.MAINTENANCE);
-        assertThrows(ConflictException.class, () -> service.reserve(id, today, tomorrow));
+    void bookingBlocksDeletionAndMaintenanceUntilCancellation() {
+        long car = createCar("А013ТТ77");
+        var booking = rentals.create(new RentalRequest(customer(car), car, today, today.plusDays(2)));
+        assertThrows(ConflictException.class, () -> cars.changeStatus(car, CarStatus.State.MAINTENANCE));
+        assertThrows(ConflictException.class, () -> cars.delete(car));
+        rentals.cancel(booking.id());
+        cars.changeStatus(car, CarStatus.State.MAINTENANCE);
+        assertFalse(cars.getStatus(car, null, null).available());
     }
 
     @Test
-    void futureReservationBlocksMaintenanceButDoesNotAffectOtherCars() {
-        long otherId = service.create(new CarRequest("Kia", "Rio", 2022, "К001АМ77", "Economy", rate)).id();
-        LocalDate end = tomorrow.plusDays(3);
-        service.reserve(id, tomorrow, end);
-        assertThrows(ConflictException.class, () -> service.changeStatus(id, CarStatus.State.MAINTENANCE));
-        assertEquals(otherId, service.findAll(null, null, tomorrow, end).getFirst().id());
-        assertEquals(rate, service.reserve(otherId, tomorrow, end));
+    void searchExcludesBusyCarsAndCarsUnderMaintenance() {
+        long busy = createCar("А014ТТ77");
+        long available = createCar("А015ТТ77");
+        long maintenance = createCar("А016ТТ77");
+        LocalDate start = today.plusDays(1);
+        LocalDate end = start.plusDays(2);
+        rentals.create(new RentalRequest(customer(busy), busy, start, end));
+        cars.changeStatus(maintenance, CarStatus.State.MAINTENANCE);
+        assertThrows(ConflictException.class, () -> cars.changeStatus(busy, CarStatus.State.MAINTENANCE));
+        var found = cars.findAll("lada", "ECONOMY", start, end);
+        assertTrue(found.contains(cars.get(available)));
+        assertFalse(found.contains(cars.get(busy)));
+        assertFalse(found.contains(cars.get(maintenance)));
     }
 
     @Test
-    void cannotReserveMissingCarOrInvalidDates() {
-        assertThrows(CarNotFoundException.class, () -> service.reserve(999, today, tomorrow));
-        assertThrows(IllegalArgumentException.class, () -> service.reserve(id, today.minusDays(1), tomorrow));
-        assertThrows(IllegalArgumentException.class, () -> service.reserve(id, today, today));
+    void archivedCarIsHiddenAndItsNumberCanBeUsedAgain() {
+        long car = createCar("А017ТТ77");
+        cars.delete(car);
+        assertThrows(CarNotFoundException.class, () -> cars.get(car));
+        assertTrue(repository.existsById(car));
+        long replacement = createCar("А017ТТ77");
+        assertEquals("А017ТТ77", cars.get(replacement).registrationNumber());
     }
 }

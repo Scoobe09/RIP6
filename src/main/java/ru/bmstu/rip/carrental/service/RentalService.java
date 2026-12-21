@@ -1,6 +1,7 @@
 package ru.bmstu.rip.carrental.service;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import ru.bmstu.rip.carrental.dto.request.CustomerRequest;
 import ru.bmstu.rip.carrental.dto.request.RentalRequest;
 import ru.bmstu.rip.carrental.dto.response.CustomerResponse;
@@ -47,19 +48,15 @@ public class RentalService {
         return CustomerResponse.from(requireCustomer(id));
     }
 
+    @Transactional
     public synchronized RentalResponse create(RentalRequest request) {
         requireCustomer(request.customerId());
-        BigDecimal rate = carService.reserve(request.carId(), request.startDate(), request.endDate());
-        try {
-            long days = ChronoUnit.DAYS.between(request.startDate(), request.endDate());
-            Rental rental = new Rental(repository.nextRentalId(), request.customerId(), request.carId(),
-                    request.startDate(), request.endDate(), BOOKED, rate.multiply(BigDecimal.valueOf(days)));
-            repository.saveRental(rental);
-            return RentalResponse.from(rental);
-        } catch (RuntimeException ex) {
-            carService.release(request.carId(), request.startDate(), request.endDate());
-            throw ex;
-        }
+        BigDecimal rate = carService.lockAvailableCar(request.carId(), request.startDate(), request.endDate()).getDailyRate();
+        long days = ChronoUnit.DAYS.between(request.startDate(), request.endDate());
+        Rental rental = new Rental(repository.nextRentalId(), request.customerId(), request.carId(),
+                request.startDate(), request.endDate(), BOOKED, rate.multiply(BigDecimal.valueOf(days)));
+        repository.saveRental(rental);
+        return RentalResponse.from(rental);
     }
 
     public synchronized RentalResponse get(long id) {
@@ -88,10 +85,6 @@ public class RentalService {
     }
 
     private RentalResponse close(Rental rental, Rental.Status status) {
-        // После даты окончания период уже свободен, а машину могли удалить из парка.
-        if (LocalDate.now(clock).isBefore(rental.endDate())) {
-            carService.release(rental.carId(), rental.startDate(), rental.endDate());
-        }
         Rental closed = rental.withStatus(status);
         repository.saveRental(closed);
         return RentalResponse.from(closed);

@@ -2,6 +2,8 @@ package ru.bmstu.rip.carrental;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Transactional;
 import ru.bmstu.rip.carrental.dto.request.CarRequest;
 import ru.bmstu.rip.carrental.dto.request.CustomerRequest;
 import ru.bmstu.rip.carrental.dto.request.RentalRequest;
@@ -9,7 +11,6 @@ import ru.bmstu.rip.carrental.entity.CarStatus;
 import ru.bmstu.rip.carrental.entity.Rental;
 import ru.bmstu.rip.carrental.exception.ConflictException;
 import ru.bmstu.rip.carrental.exception.ResourceNotFoundException;
-import ru.bmstu.rip.carrental.repository.InMemoryCarRepository;
 import ru.bmstu.rip.carrental.repository.InMemoryRentalRepository;
 import ru.bmstu.rip.carrental.service.CarService;
 import ru.bmstu.rip.carrental.service.RentalService;
@@ -17,30 +18,30 @@ import ru.bmstu.rip.carrental.service.RentalService;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class RentalServiceTest {
-    private final Clock clock = Clock.fixed(Instant.parse("2026-03-01T10:00:00Z"), ZoneOffset.UTC);
-    private final LocalDate today = LocalDate.now(clock);
-    private final LocalDate end = today.plusDays(4);
-    private final InMemoryCarRepository carRepository = new InMemoryCarRepository();
-    private final InMemoryRentalRepository repository = new InMemoryRentalRepository();
-    private final CarService cars = new CarService(carRepository, clock);
-    private final RentalService rentals = new RentalService(repository, cars, clock);
+@Transactional
+class RentalServiceTest extends PostgresTest {
+    @Autowired private Clock clock;
+    @Autowired private InMemoryRentalRepository repository;
+    @Autowired private CarService cars;
+    @Autowired private RentalService rentals;
+    private LocalDate today;
+    private LocalDate end;
     private long carId;
     private long customerId;
 
     @BeforeEach
     void prepare() {
+        today = LocalDate.now(clock);
+        end = today.plusDays(4);
         carId = cars.create(car("2500.50")).id();
-        customerId = rentals.createCustomer(new CustomerRequest("Анна", "anna@example.com", "7701123456")).id();
+        customerId = rentals.createCustomer(new CustomerRequest("Анна", "anna" + carId + "@example.com", "LIC" + carId)).id();
     }
 
     private CarRequest car(String price) {
@@ -92,7 +93,7 @@ class RentalServiceTest {
     void afterFirstDayOnlyReturnIsAllowed() {
         var rental = rentals.create(new RentalRequest(customerId, carId, today, end));
         Clock tomorrow = Clock.offset(clock, Duration.ofDays(1));
-        var nextDay = new RentalService(repository, new CarService(carRepository, tomorrow), tomorrow);
+        var nextDay = new RentalService(repository, cars, tomorrow);
 
         assertThrows(ConflictException.class, () -> nextDay.cancel(rental.id()));
         assertEquals(Rental.Status.RETURNED, nextDay.returnCar(rental.id()).status());
