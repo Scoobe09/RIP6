@@ -1,0 +1,97 @@
+@api = http://localhost:8080/api
+
+### Создать автомобиль для аренды
+POST {{api}}/cars
+Content-Type: application/json
+
+{
+  "brand": "Skoda",
+  "model": "Octavia",
+  "year": 2022,
+  "registrationNumber": "Т456МЕ77",
+  "carClass": "Comfort",
+  "dailyRate": 2500.50
+}
+
+> {% client.global.set("rentalCarId", response.body.id); %}
+
+### Зарегистрировать клиента и выбрать четыре дня начиная с сегодняшнего
+POST {{api}}/customers
+Content-Type: application/json
+
+{
+  "name": "Анна Петрова",
+  "email": "anna.petrova@example.com",
+  "driverLicenseNumber": "77 01 123456"
+}
+
+> {%
+    client.global.set("customerId", response.body.id);
+    function dateAfter(days) {
+        const date = new Date();
+        date.setDate(date.getDate() + days);
+        const month = String(date.getMonth() + 1).padStart(2, "0");
+        const day = String(date.getDate()).padStart(2, "0");
+        return date.getFullYear() + "-" + month + "-" + day;
+    }
+    client.global.set("startDate", dateAfter(0));
+    client.global.set("endDate", dateAfter(4));
+%}
+
+### Получить данные клиента
+GET {{api}}/customers/{{customerId}}
+
+### Оформить бронь за 10 002 рубля
+POST {{api}}/rentals
+Content-Type: application/json
+
+{
+  "customerId": {{customerId}},
+  "carId": {{rentalCarId}},
+  "startDate": "{{startDate}}",
+  "endDate": "{{endDate}}"
+}
+
+> {% client.global.set("rentalId", response.body.id); %}
+
+### Проверить статус BOOKED
+GET {{api}}/rentals/{{rentalId}}
+
+### Автомобиль занят
+GET {{api}}/cars/{{rentalCarId}}/status?startDate={{startDate}}&endDate={{endDate}}
+
+### 409 — на эти даты уже есть бронь
+POST {{api}}/rentals
+Content-Type: application/json
+
+{
+  "customerId": {{customerId}},
+  "carId": {{rentalCarId}},
+  "startDate": "{{startDate}}",
+  "endDate": "{{endDate}}"
+}
+
+### Отменить первую бронь
+PATCH {{api}}/rentals/{{rentalId}}/cancel
+
+### Забронировать автомобиль на освободившиеся даты
+POST {{api}}/rentals
+Content-Type: application/json
+
+{
+  "customerId": {{customerId}},
+  "carId": {{rentalCarId}},
+  "startDate": "{{startDate}}",
+  "endDate": "{{endDate}}"
+}
+
+> {% client.global.set("secondRentalId", response.body.id); %}
+
+### Вернуть машину
+PATCH {{api}}/rentals/{{secondRentalId}}/return
+
+### Обе записи остались в истории клиента
+GET {{api}}/customers/{{customerId}}/rentals
+
+### Машина снова доступна
+GET {{api}}/cars/{{rentalCarId}}/status?startDate={{startDate}}&endDate={{endDate}}
