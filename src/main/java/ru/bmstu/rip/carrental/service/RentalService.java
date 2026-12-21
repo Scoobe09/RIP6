@@ -1,7 +1,10 @@
 package ru.bmstu.rip.carrental.service;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import ru.bmstu.rip.carrental.cache.RedisCache;
 import ru.bmstu.rip.carrental.dto.request.CustomerRequest;
 import ru.bmstu.rip.carrental.dto.request.RentalRequest;
 import ru.bmstu.rip.carrental.dto.response.CustomerResponse;
@@ -13,8 +16,10 @@ import ru.bmstu.rip.carrental.exception.ConflictException;
 import ru.bmstu.rip.carrental.exception.ResourceNotFoundException;
 import ru.bmstu.rip.carrental.repository.CustomerRepository;
 import ru.bmstu.rip.carrental.repository.RentalRepository;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -25,12 +30,19 @@ public class RentalService {
     private final CustomerRepository customers;
     private final CarService carService;
     private final Clock clock;
+    private final RedisCache cache;
+    @Value("${cache.rental-ttl}")
+    private Duration rentalTtl;
+    @Value("${cache.history-ttl}")
+    private Duration historyTtl;
 
-    public RentalService(RentalRepository rentals, CustomerRepository customers, CarService carService, Clock clock) {
+    public RentalService(RentalRepository rentals, CustomerRepository customers, CarService carService,
+                         Clock clock, RedisCache cache) {
         this.rentals = rentals;
         this.customers = customers;
         this.carService = carService;
         this.clock = clock;
+        this.cache = cache;
     }
 
     @Transactional
@@ -51,38 +63,60 @@ public class RentalService {
         Customer customer = requireCustomer(request.customerId());
         Car car = carService.lockAvailableCar(request.carId(), request.startDate(), request.endDate());
         Rental rental = new Rental(customer, car, request.startDate(), request.endDate());
-        return RentalResponse.from(rentals.save(rental));
+        return afterChange(rentals.save(rental));
     }
 
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
     public RentalResponse get(long id) {
         checkRentalId(id);
-        Rental rental = rentals.findById(id).orElseThrow(() -> missingRental(id));
-        return RentalResponse.from(rental);
+        return cache.get(rentalKey(id), rentalTtl, new TypeReference<>() {}, () ->
+                RentalResponse.from(rentals.findById(id).orElseThrow(() -> missingRental(id))));
     }
 
+    @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
     public List<RentalResponse> findByCustomer(long customerId) {
-        requireCustomer(customerId);
-        return rentals.findByCustomerIdOrderById(customerId).stream().map(RentalResponse::from).toList();
+        checkCustomerId(customerId);
+        return cache.get(historyKey(customerId), historyTtl, new TypeReference<>() {}, () -> {
+            requireCustomer(customerId);
+            return rentals.findByCustomerIdOrderById(customerId).stream().map(RentalResponse::from).toList();
+        });
     }
 
     @Transactional
     public RentalResponse cancel(long id) {
         Rental rental = lockRental(id);
         rental.cancel(LocalDate.now(clock));
-        return RentalResponse.from(rental);
+        return afterChange(rental);
     }
 
     @Transactional
     public RentalResponse returnCar(long id) {
         Rental rental = lockRental(id);
         rental.returnCar(LocalDate.now(clock));
+        return afterChange(rental);
+    }
+
+    private RentalResponse afterChange(Rental rental) {
+        cache.evictAfterCommit(rentalKey(rental.getId()), historyKey(rental.getCustomer().getId()));
         return RentalResponse.from(rental);
     }
 
-    private Customer requireCustomer(long id) {
+    private String rentalKey(long id) {
+        return "rip6:rental:" + id;
+    }
+
+    private String historyKey(long customerId) {
+        return "rip6:customer:" + customerId + ":rentals";
+    }
+
+    private void checkCustomerId(long id) {
         if (id <= 0) {
             throw new IllegalArgumentException("Идентификатор клиента должен быть положительным");
         }
+    }
+
+    private Customer requireCustomer(long id) {
+        checkCustomerId(id);
         return customers.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Клиент с id " + id + " не найден"));
     }

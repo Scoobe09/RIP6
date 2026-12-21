@@ -1,6 +1,6 @@
 # Аренда автомобилей
 
-Лабораторная работа № 3, вариант 6. PostgreSQL хранит данные об автомобилях, клиентах и аренде. В Redis сервис кэширует карточки автомобилей и общий список машин.
+Лабораторная работа № 3, вариант 6. PostgreSQL хранит данные об автомобилях, клиентах и аренде. В Redis сервис кэширует карточки и список автомобилей, отдельные аренды и историю клиента.
 
 ## Запуск
 
@@ -38,11 +38,14 @@ docker compose up -d --wait
 | --- | --- | --- |
 | `GET /api/cars/{id}` | `rip6:car:{id}` | 10 минут |
 | `GET /api/cars` без фильтров | `rip6:cars` | 1 минута |
+| `GET /api/rentals/{id}` | `rip6:rental:{id}` | 5 минут |
+| `GET /api/customers/{id}/rentals` | `rip6:customer:{id}:rentals` | 2 минуты |
 
 Ответ хранится целиком в виде строки JSON. Это позволяет за одно чтение получить карточку или список в нужном порядке. Время жизни задают параметры `cache.*-ttl` в [application.properties](src/main/resources/application.properties).
 
 - Карточка меняется редко. Состав каталога меняется при добавлении или удалении любой машины, поэтому его TTL короче. Создание, редактирование и удаление машины сбрасывают ключи карточки и каталога.
 - Фильтры, технический статус и доступность на выбранные даты проверяются в PostgreSQL. При бронировании сервис блокирует строку автомобиля и проверяет занятость ещё раз.
+- Статус аренды меняется при отмене или возврате. История клиента пополняется при каждом бронировании, поэтому её TTL короче. После создания, отмены и возврата сервис удаляет ключи аренды и истории этого клиента. Для клиента без аренд кэшируется пустой список. Имя, почта и номер удостоверения в Redis не попадают.
 
 Ключи удаляются после успешного завершения транзакции. При откате прежние данные остаются в кэше. На время чтения из базы сервис ставит метку на 5 секунд. Если за это время запись изменилась и метку удалили, запоздалый ответ не попадёт в кэш.
 
@@ -73,6 +76,26 @@ docker compose exec -T redis redis-cli TTL "rip6:car:$id"
 ```
 
 Ответ `-2` означает, что ключ удалён. Следующий GET вернёт тариф 2700 и снова заполнит кэш.
+
+Для проверки истории в том же окне зарегистрируйте клиента, оформите бронь и отмените её.
+
+```powershell
+$client = @{name='Anna'; email="anna$n@example.com"; driverLicenseNumber="DL$n"}
+$customer = Invoke-RestMethod "$api/customers" -Method Post -ContentType 'application/json' -Body ($client | ConvertTo-Json)
+$cid = $customer.id
+$start = (Get-Date).Date.AddDays(1)
+$booking = @{customerId=$cid; carId=$id; startDate=$start.ToString('yyyy-MM-dd'); endDate=$start.AddDays(2).ToString('yyyy-MM-dd')}
+$rental = Invoke-RestMethod "$api/rentals" -Method Post -ContentType 'application/json' -Body ($booking | ConvertTo-Json)
+$rid = $rental.id
+Invoke-RestMethod "$api/rentals/$rid"
+Invoke-RestMethod "$api/customers/$cid/rentals"
+docker compose exec -T redis redis-cli TTL "rip6:rental:$rid"
+docker compose exec -T redis redis-cli TTL "rip6:customer:${cid}:rentals"
+Invoke-RestMethod "$api/rentals/$rid/cancel" -Method Patch
+docker compose exec -T redis redis-cli EXISTS "rip6:rental:$rid" "rip6:customer:${cid}:rentals"
+```
+
+До отмены у обоих ключей положительный TTL. Сразу после отмены `EXISTS` возвращает `0`. При повторном запросе в истории будет статус `CANCELLED`.
 
 ## REST API
 
