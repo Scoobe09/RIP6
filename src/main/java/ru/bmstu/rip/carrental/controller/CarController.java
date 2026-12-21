@@ -2,7 +2,9 @@ package ru.bmstu.rip.carrental.controller;
 
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -14,12 +16,15 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import ru.bmstu.rip.carrental.dto.request.CarRequest;
 import ru.bmstu.rip.carrental.dto.request.StatusRequest;
 import ru.bmstu.rip.carrental.dto.response.BookedPeriod;
 import ru.bmstu.rip.carrental.dto.response.CarResponse;
 import ru.bmstu.rip.carrental.dto.response.CarStatusResponse;
 import ru.bmstu.rip.carrental.service.CarService;
+import ru.bmstu.rip.carrental.stream.CalendarStream;
 
 import java.net.URI;
 import java.time.LocalDate;
@@ -29,9 +34,11 @@ import java.util.List;
 @RequestMapping("/api/cars")
 public class CarController {
     private final CarService service;
+    private final CalendarStream calendar;
 
-    public CarController(CarService service) {
+    public CarController(CarService service, CalendarStream calendar) {
         this.service = service;
+        this.calendar = calendar;
     }
 
     @PostMapping
@@ -60,8 +67,13 @@ public class CarController {
     }
 
     @GetMapping("/{id}/calendar")
-    public List<BookedPeriod> getCalendar(@PathVariable long id) {
-        return service.getCalendar(id);
+    public Mono<List<BookedPeriod>> getCalendar(@PathVariable long id) {
+        return calendar.snapshot(id);
+    }
+
+    @GetMapping(value = "/{id}/calendar/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Flux<ServerSentEvent<List<BookedPeriod>>> watchCalendar(@PathVariable long id) {
+        return calendar.watch(id);
     }
 
     @GetMapping("/{id}/status")

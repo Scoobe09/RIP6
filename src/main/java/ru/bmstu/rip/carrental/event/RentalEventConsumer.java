@@ -3,6 +3,7 @@ package ru.bmstu.rip.carrental.event;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 import ru.bmstu.rip.carrental.repository.CarCalendarRepository;
@@ -15,10 +16,12 @@ public class RentalEventConsumer {
 
     private final ObjectMapper mapper;
     private final CarCalendarRepository calendar;
+    private final ApplicationEventPublisher events;
 
-    public RentalEventConsumer(ObjectMapper mapper, CarCalendarRepository calendar) {
+    public RentalEventConsumer(ObjectMapper mapper, CarCalendarRepository calendar, ApplicationEventPublisher events) {
         this.mapper = mapper;
         this.calendar = calendar;
+        this.events = events;
     }
 
     @KafkaListener(topics = "${rental.events.topic}")
@@ -37,6 +40,8 @@ public class RentalEventConsumer {
             log.warn("Ключ сообщения не соответствует идентификатору автомобиля");
             return;
         }
-        calendar.record(event);
+        if (calendar.record(event)) {
+            events.publishEvent(event);
+        }
     }
 }

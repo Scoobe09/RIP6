@@ -16,13 +16,13 @@ public class CarCalendarRepository {
         this.jdbc = jdbc;
     }
 
-    public void record(RentalEvent event) {
-        jdbc.update("""
+    public boolean record(RentalEvent event) {
+        return jdbc.update("""
                 INSERT INTO car_rental_events(event_id, event_type, rental_id, car_id, start_date, end_date)
                 SELECT ?, ?, ?, id, ?, ? FROM cars WHERE id = ?
                 ON CONFLICT DO NOTHING
                 """, event.eventId(), event.type().name(), event.rentalId(),
-                event.startDate(), event.endDate(), event.carId());
+                event.startDate(), event.endDate(), event.carId()) == 1;
     }
 
     public List<BookedPeriod> findActive(long carId, LocalDate today) {
