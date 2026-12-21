@@ -1,5 +1,6 @@
 package ru.bmstu.rip.carrental.exception;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -20,6 +21,11 @@ public class ApiExceptionHandler {
     @ExceptionHandler(ConflictException.class)
     public ProblemDetail conflict(ConflictException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ProblemDetail integrityConflict() {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "Запись конфликтует с существующими данными");
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
