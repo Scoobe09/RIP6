@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import ru.bmstu.rip.carrental.dto.request.CarRequest;
 import ru.bmstu.rip.carrental.dto.request.StatusRequest;
+import ru.bmstu.rip.carrental.dto.response.BookedPeriod;
 import ru.bmstu.rip.carrental.dto.response.CarResponse;
 import ru.bmstu.rip.carrental.dto.response.CarStatusResponse;
 import ru.bmstu.rip.carrental.service.CarService;
@@ -56,6 +57,11 @@ public class CarController {
     @PutMapping("/{id}")
     public CarResponse update(@PathVariable long id, @Valid @RequestBody CarRequest request) {
         return service.update(id, request);
+    }
+
+    @GetMapping("/{id}/calendar")
+    public List<BookedPeriod> getCalendar(@PathVariable long id) {
+        return service.getCalendar(id);
     }
 
     @GetMapping("/{id}/status")

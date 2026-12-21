@@ -10,6 +10,9 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.kafka.ConfluentKafkaContainer;
+
+import java.util.UUID;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -20,6 +23,21 @@ abstract class PostgresTest {
 
     protected long statementCount() {
         return entityManagerFactory.unwrap(SessionFactory.class).getStatistics().getPrepareStatementCount();
+    }
+
+    @DynamicPropertySource
+    static void configureKafka(DynamicPropertyRegistry registry) {
+        String topic = "rentals-test-" + UUID.randomUUID();
+        registry.add("rental.events.topic", () -> topic);
+        String servers = System.getenv("TEST_KAFKA_BOOTSTRAP_SERVERS");
+        if (servers == null || servers.isBlank()) {
+            var kafka = new ConfluentKafkaContainer("confluentinc/cp-kafka:7.7.0")
+                    .withEnv("KAFKA_HEAP_OPTS", "-Xms256m -Xmx512m");
+            kafka.start();
+            registry.add("spring.kafka.bootstrap-servers", kafka::getBootstrapServers);
+        } else {
+            registry.add("spring.kafka.bootstrap-servers", () -> servers);
+        }
     }
 
     @DynamicPropertySource
