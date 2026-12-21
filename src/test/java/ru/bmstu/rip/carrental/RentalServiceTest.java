@@ -11,13 +11,12 @@ import ru.bmstu.rip.carrental.entity.CarStatus;
 import ru.bmstu.rip.carrental.entity.Rental;
 import ru.bmstu.rip.carrental.exception.ConflictException;
 import ru.bmstu.rip.carrental.exception.ResourceNotFoundException;
-import ru.bmstu.rip.carrental.repository.InMemoryRentalRepository;
+import ru.bmstu.rip.carrental.repository.RentalRepository;
 import ru.bmstu.rip.carrental.service.CarService;
 import ru.bmstu.rip.carrental.service.RentalService;
 
 import java.math.BigDecimal;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.LocalDate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Transactional
 class RentalServiceTest extends PostgresTest {
     @Autowired private Clock clock;
-    @Autowired private InMemoryRentalRepository repository;
+    @Autowired private RentalRepository repository;
     @Autowired private CarService cars;
     @Autowired private RentalService rentals;
     private LocalDate today;
@@ -92,27 +91,24 @@ class RentalServiceTest extends PostgresTest {
     @Test
     void afterFirstDayOnlyReturnIsAllowed() {
         var rental = rentals.create(new RentalRequest(customerId, carId, today, end));
-        Clock tomorrow = Clock.offset(clock, Duration.ofDays(1));
-        var nextDay = new RentalService(repository, cars, tomorrow);
-
-        assertThrows(ConflictException.class, () -> nextDay.cancel(rental.id()));
-        assertEquals(Rental.Status.RETURNED, nextDay.returnCar(rental.id()).status());
-        assertTrue(cars.getStatus(carId, today.plusDays(1), end).available());
-        assertThrows(ConflictException.class, () -> nextDay.returnCar(rental.id()));
+        Rental booking = repository.findById(rental.id()).orElseThrow();
+        LocalDate tomorrow = today.plusDays(1);
+        assertThrows(ConflictException.class, () -> booking.cancel(tomorrow));
+        booking.returnCar(tomorrow);
+        assertEquals(Rental.Status.RETURNED, rentals.get(rental.id()).status());
+        assertTrue(cars.getStatus(carId, tomorrow, end).available());
+        assertThrows(ConflictException.class, () -> booking.returnCar(tomorrow));
     }
 
     @Test
-    void failedSaveReleasesCar() {
-        var brokenRepository = new InMemoryRentalRepository() {
-            @Override
-            public void saveRental(Rental rental) {
-                throw new IllegalStateException("Ошибка записи");
-            }
-        };
-        var service = new RentalService(brokenRepository, cars, clock);
-        var customer = service.createCustomer(new CustomerRequest("Олег", "oleg@example.com", "12340000"));
-        assertThrows(IllegalStateException.class, () ->
-                service.create(new RentalRequest(customer.id(), carId, today, end)));
-        assertTrue(cars.getStatus(carId, today, end).available());
+    void historySurvivesArchivingTheCar() {
+        var rental = rentals.create(new RentalRequest(customerId, carId, today, end));
+        rentals.returnCar(rental.id());
+        cars.delete(carId);
+        repository.flush();
+        var history = rentals.findByCustomer(customerId);
+        assertEquals(carId, history.getFirst().carId());
+        assertEquals(Rental.Status.RETURNED, history.getFirst().status());
+        assertThrows(ResourceNotFoundException.class, () -> cars.get(carId));
     }
 }

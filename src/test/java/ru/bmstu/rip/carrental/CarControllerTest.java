@@ -71,6 +71,10 @@ class CarControllerTest extends PostgresTest {
                 .andExpect(jsonPath("$.available").value(false));
         mvc.perform(put(url).contentType(JSON).content(car("К101ММ77"))).andExpect(status().isOk());
 
+        mvc.perform(get(CARS))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.registrationNumber == 'К101ММ77')]").isNotEmpty());
+
         String dates = "?startDate=2030-07-01&endDate=2030-07-05";
         mvc.perform(get(url + "/status" + dates))
                 .andExpect(status().isOk())

@@ -15,7 +15,7 @@ public record RentalResponse(
         BigDecimal totalCost
 ) {
     public static RentalResponse from(Rental rental) {
-        return new RentalResponse(rental.id(), rental.customerId(), rental.carId(),
-                rental.startDate(), rental.endDate(), rental.status(), rental.totalCost());
+        return new RentalResponse(rental.getId(), rental.getCustomer().getId(), rental.getCar().getId(),
+                rental.getStartDate(), rental.getEndDate(), rental.getStatus(), rental.getTotalCost());
     }
 }

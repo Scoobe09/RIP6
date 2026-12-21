@@ -6,111 +6,99 @@ import ru.bmstu.rip.carrental.dto.request.CustomerRequest;
 import ru.bmstu.rip.carrental.dto.request.RentalRequest;
 import ru.bmstu.rip.carrental.dto.response.CustomerResponse;
 import ru.bmstu.rip.carrental.dto.response.RentalResponse;
+import ru.bmstu.rip.carrental.entity.Car;
 import ru.bmstu.rip.carrental.entity.Customer;
 import ru.bmstu.rip.carrental.entity.Rental;
 import ru.bmstu.rip.carrental.exception.ConflictException;
 import ru.bmstu.rip.carrental.exception.ResourceNotFoundException;
+import ru.bmstu.rip.carrental.repository.CustomerRepository;
 import ru.bmstu.rip.carrental.repository.RentalRepository;
 
-import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 
-import static ru.bmstu.rip.carrental.entity.Rental.Status.BOOKED;
-import static ru.bmstu.rip.carrental.entity.Rental.Status.CANCELLED;
-import static ru.bmstu.rip.carrental.entity.Rental.Status.RETURNED;
-
 @Service
+@Transactional(readOnly = true)
 public class RentalService {
-    private final RentalRepository repository;
+    private final RentalRepository rentals;
+    private final CustomerRepository customers;
     private final CarService carService;
     private final Clock clock;
 
-    public RentalService(RentalRepository repository, CarService carService, Clock clock) {
-        this.repository = repository;
+    public RentalService(RentalRepository rentals, CustomerRepository customers, CarService carService, Clock clock) {
+        this.rentals = rentals;
+        this.customers = customers;
         this.carService = carService;
         this.clock = clock;
     }
 
-    public synchronized CustomerResponse createCustomer(CustomerRequest request) {
-        if (repository.existsByEmailOrLicense(request.email(), request.driverLicenseNumber())) {
+    @Transactional
+    public CustomerResponse createCustomer(CustomerRequest request) {
+        if (customers.existsByEmailOrDriverLicenseNumber(request.email(), request.driverLicenseNumber())) {
             throw new ConflictException("Клиент с таким email или водительским удостоверением уже зарегистрирован");
         }
-        Customer customer = new Customer(repository.nextCustomerId(), request.name().strip(),
-                request.email(), request.driverLicenseNumber());
-        repository.saveCustomer(customer);
-        return CustomerResponse.from(customer);
+        Customer customer = new Customer(request.name().strip(), request.email(), request.driverLicenseNumber());
+        return CustomerResponse.from(customers.save(customer));
     }
 
-    public synchronized CustomerResponse getCustomer(long id) {
+    public CustomerResponse getCustomer(long id) {
         return CustomerResponse.from(requireCustomer(id));
     }
 
     @Transactional
-    public synchronized RentalResponse create(RentalRequest request) {
-        requireCustomer(request.customerId());
-        BigDecimal rate = carService.lockAvailableCar(request.carId(), request.startDate(), request.endDate()).getDailyRate();
-        long days = ChronoUnit.DAYS.between(request.startDate(), request.endDate());
-        Rental rental = new Rental(repository.nextRentalId(), request.customerId(), request.carId(),
-                request.startDate(), request.endDate(), BOOKED, rate.multiply(BigDecimal.valueOf(days)));
-        repository.saveRental(rental);
+    public RentalResponse create(RentalRequest request) {
+        Customer customer = requireCustomer(request.customerId());
+        Car car = carService.lockAvailableCar(request.carId(), request.startDate(), request.endDate());
+        Rental rental = new Rental(customer, car, request.startDate(), request.endDate());
+        return RentalResponse.from(rentals.save(rental));
+    }
+
+    public RentalResponse get(long id) {
+        checkRentalId(id);
+        Rental rental = rentals.findById(id).orElseThrow(() -> missingRental(id));
         return RentalResponse.from(rental);
     }
 
-    public synchronized RentalResponse get(long id) {
-        return RentalResponse.from(requireRental(id));
-    }
-
-    public synchronized List<RentalResponse> findByCustomer(long customerId) {
+    public List<RentalResponse> findByCustomer(long customerId) {
         requireCustomer(customerId);
-        return repository.findByCustomerId(customerId).stream().map(RentalResponse::from).toList();
+        return rentals.findByCustomerIdOrderById(customerId).stream().map(RentalResponse::from).toList();
     }
 
-    public synchronized RentalResponse cancel(long id) {
-        Rental rental = requireOpenRental(id);
-        if (LocalDate.now(clock).isAfter(rental.startDate())) {
-            throw new ConflictException("После дня выдачи вместо отмены нужно оформить возврат");
-        }
-        return close(rental, CANCELLED);
+    @Transactional
+    public RentalResponse cancel(long id) {
+        Rental rental = lockRental(id);
+        rental.cancel(LocalDate.now(clock));
+        return RentalResponse.from(rental);
     }
 
-    public synchronized RentalResponse returnCar(long id) {
-        Rental rental = requireOpenRental(id);
-        if (LocalDate.now(clock).isBefore(rental.startDate())) {
-            throw new ConflictException("До начала аренды можно только отменить бронь");
-        }
-        return close(rental, RETURNED);
-    }
-
-    private RentalResponse close(Rental rental, Rental.Status status) {
-        Rental closed = rental.withStatus(status);
-        repository.saveRental(closed);
-        return RentalResponse.from(closed);
+    @Transactional
+    public RentalResponse returnCar(long id) {
+        Rental rental = lockRental(id);
+        rental.returnCar(LocalDate.now(clock));
+        return RentalResponse.from(rental);
     }
 
     private Customer requireCustomer(long id) {
         if (id <= 0) {
             throw new IllegalArgumentException("Идентификатор клиента должен быть положительным");
         }
-        return repository.findCustomer(id)
+        return customers.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Клиент с id " + id + " не найден"));
     }
 
-    private Rental requireRental(long id) {
+    private Rental lockRental(long id) {
+        checkRentalId(id);
+        return rentals.findForUpdate(id).orElseThrow(() -> missingRental(id));
+    }
+
+    private void checkRentalId(long id) {
         if (id <= 0) {
             throw new IllegalArgumentException("Идентификатор аренды должен быть положительным");
         }
-        return repository.findRental(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Аренда с id " + id + " не найдена"));
     }
 
-    private Rental requireOpenRental(long id) {
-        Rental rental = requireRental(id);
-        if (rental.status() != BOOKED) {
-            throw new ConflictException("Бронь уже отменена или автомобиль возвращён");
-        }
-        return rental;
+    private ResourceNotFoundException missingRental(long id) {
+        return new ResourceNotFoundException("Аренда с id " + id + " не найдена");
     }
 }

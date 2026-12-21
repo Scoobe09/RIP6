@@ -1,6 +1,7 @@
 services:
   postgres:
     image: postgres:18-alpine
+    network_mode: bridge
     environment:
       POSTGRES_DB: car_rental
       POSTGRES_USER: ${DB_USER:-car_rental}
