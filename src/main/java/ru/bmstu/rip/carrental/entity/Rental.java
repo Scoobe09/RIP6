@@ -62,9 +62,17 @@ public class Rental {
         this.totalCost = car.getDailyRate().multiply(BigDecimal.valueOf(days));
     }
 
+    public boolean canCancel(LocalDate today) {
+        return status == Status.BOOKED && !today.isAfter(startDate);
+    }
+
+    public boolean canReturn(LocalDate today) {
+        return status == Status.BOOKED && !today.isBefore(startDate);
+    }
+
     public void cancel(LocalDate today) {
         checkOpen();
-        if (today.isAfter(startDate)) {
+        if (!canCancel(today)) {
             throw new ConflictException("После дня выдачи вместо отмены нужно оформить возврат");
         }
         status = Status.CANCELLED;
@@ -72,7 +80,7 @@ public class Rental {
 
     public void returnCar(LocalDate today) {
         checkOpen();
-        if (today.isBefore(startDate)) {
+        if (!canReturn(today)) {
             throw new ConflictException("До начала аренды можно только отменить бронь");
         }
         status = Status.RETURNED;

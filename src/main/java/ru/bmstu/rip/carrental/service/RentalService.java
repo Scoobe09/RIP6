@@ -1,6 +1,7 @@
 package ru.bmstu.rip.carrental.service;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -9,9 +10,11 @@ import ru.bmstu.rip.carrental.dto.request.CustomerRequest;
 import ru.bmstu.rip.carrental.dto.request.RentalRequest;
 import ru.bmstu.rip.carrental.dto.response.CustomerResponse;
 import ru.bmstu.rip.carrental.dto.response.RentalResponse;
+import ru.bmstu.rip.carrental.dto.response.RentalStatusResponse;
 import ru.bmstu.rip.carrental.entity.Car;
 import ru.bmstu.rip.carrental.entity.Customer;
 import ru.bmstu.rip.carrental.entity.Rental;
+import ru.bmstu.rip.carrental.event.RentalChanged;
 import ru.bmstu.rip.carrental.exception.ConflictException;
 import ru.bmstu.rip.carrental.exception.ResourceNotFoundException;
 import ru.bmstu.rip.carrental.repository.CustomerRepository;
@@ -33,19 +36,21 @@ public class RentalService {
     private final Clock clock;
     private final RedisCache cache;
     private final RentalOutbox outbox;
+    private final ApplicationEventPublisher events;
     @Value("${cache.rental-ttl}")
     private Duration rentalTtl;
     @Value("${cache.history-ttl}")
     private Duration historyTtl;
 
     public RentalService(RentalRepository rentals, CustomerRepository customers, CarService carService,
-                         Clock clock, RedisCache cache, RentalOutbox outbox) {
+                         Clock clock, RedisCache cache, RentalOutbox outbox, ApplicationEventPublisher events) {
         this.rentals = rentals;
         this.customers = customers;
         this.carService = carService;
         this.clock = clock;
         this.cache = cache;
         this.outbox = outbox;
+        this.events = events;
     }
 
     @Transactional
@@ -72,8 +77,12 @@ public class RentalService {
     @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
     public RentalResponse get(long id) {
         checkRentalId(id);
-        return cache.get(rentalKey(id), rentalTtl, new TypeReference<>() {}, () ->
-                RentalResponse.from(rentals.findById(id).orElseThrow(() -> missingRental(id))));
+        return cache.get(rentalKey(id), rentalTtl, new TypeReference<>() {}, () -> RentalResponse.from(requireRental(id)));
+    }
+
+    public RentalStatusResponse getStatus(long id) {
+        checkRentalId(id);
+        return RentalStatusResponse.from(requireRental(id), LocalDate.now(clock));
     }
 
     @Transactional(readOnly = true, propagation = Propagation.SUPPORTS)
@@ -102,6 +111,7 @@ public class RentalService {
     private RentalResponse afterChange(Rental rental) {
         outbox.add(rental);
         cache.evictAfterCommit(rentalKey(rental.getId()), historyKey(rental.getCustomer().getId()));
+        events.publishEvent(new RentalChanged(rental.getId()));
         return RentalResponse.from(rental);
     }
 
@@ -123,6 +133,10 @@ public class RentalService {
         checkCustomerId(id);
         return customers.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Клиент с id " + id + " не найден"));
+    }
+
+    private Rental requireRental(long id) {
+        return rentals.findById(id).orElseThrow(() -> missingRental(id));
     }
 
     private Rental lockRental(long id) {
