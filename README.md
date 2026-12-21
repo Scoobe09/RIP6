@@ -1,6 +1,6 @@
 # Аренда автомобилей
 
-Лабораторная работа № 3, вариант 6. PostgreSQL хранит данные об автомобилях, клиентах и аренде. В Redis сервис кэширует карточки и список автомобилей, отдельные аренды и историю клиента.
+Лабораторная работа № 4, вариант 6. Модуль автомобилей получает события аренды из Kafka и строит календарь занятых дат.
 
 ## Запуск
 
@@ -16,7 +16,9 @@ docker compose up -d --wait
 
 В Linux и macOS после установки `DB_PASSWORD` используйте `docker compose up -d --wait` и `./mvnw spring-boot:run`.
 
-Приложение доступно на `http://localhost:8080`. PostgreSQL слушает `127.0.0.1:55432`, имя базы и пользователь по умолчанию — `car_rental`. Redis доступен на `127.0.0.1:56379`. Порты можно изменить через `DB_PORT` и `REDIS_PORT`. После `docker compose down` данные PostgreSQL остаются в томе, кэш при следующем запуске заполняется заново.
+Приложение доступно на `http://localhost:8080`. PostgreSQL слушает `127.0.0.1:55432`, имя базы и пользователь по умолчанию — `car_rental`. Redis доступен на `127.0.0.1:56379`. Порты можно изменить через `DB_PORT` и `REDIS_PORT`. Команда `docker compose down` сохраняет тома PostgreSQL и Kafka. Кэш заполняется заново при следующих запросах.
+
+Kafka запускается в режиме KRaft с одним брокером. Приложение подключается к `127.0.0.1:59092`, внутри контейнера команды используют `127.0.0.1:9092`. Порт на компьютере можно изменить через `KAFKA_PORT`. Для своего брокера задайте `KAFKA_BOOTSTRAP_SERVERS`. Имя топика меняется через `RENTAL_EVENTS_TOPIC`. При запуске приложение создаёт топик с тремя разделами и одной репликой.
 
 Для уже установленного PostgreSQL задайте `DB_URL` (например, `jdbc:postgresql://localhost:5432/car_rental`), `DB_USER` и `DB_PASSWORD`. База должна существовать. Пользователю нужны права на создание таблиц и расширения `btree_gist`, если оно ещё не установлено. При запуске Flyway применяет [миграции](src/main/resources/db/migration), а Hibernate сверяет их с сущностями.
 
@@ -24,11 +26,77 @@ docker compose up -d --wait
 
 ## Проверка
 
-`.\mvnw.cmd clean verify` в Windows или `./mvnw clean verify` в Linux и macOS запускает тесты с отдельными контейнерами PostgreSQL и Redis через Testcontainers. Для этого достаточно запущенного Docker.
+`.\mvnw.cmd clean verify` в Windows или `./mvnw clean verify` в Linux и macOS запускает тесты с отдельными контейнерами PostgreSQL, Redis и Kafka через Testcontainers. Для этого достаточно запущенного Docker.
 
-Без Docker можно использовать отдельные тестовые базы. Для PostgreSQL задайте `TEST_DB_URL`, `TEST_DB_USER`, `TEST_DB_PASSWORD` и `TEST_DB_DRIVER=org.postgresql.Driver`. Для Redis укажите `TEST_REDIS_HOST`, `TEST_REDIS_PORT` (по умолчанию `6379`) и при необходимости `TEST_REDIS_PASSWORD`. Для каждого запуска нужны чистые тестовые базы.
+Без Docker можно использовать отдельные тестовые базы. Для PostgreSQL задайте `TEST_DB_URL`, `TEST_DB_USER`, `TEST_DB_PASSWORD` и `TEST_DB_DRIVER=org.postgresql.Driver`. Для Redis укажите `TEST_REDIS_HOST`, `TEST_REDIS_PORT` (по умолчанию `6379`) и при необходимости `TEST_REDIS_PASSWORD`. Для тестового брокера задайте `TEST_KAFKA_BOOTSTRAP_SERVERS`. Тесты создают отдельный топик со случайным именем. Для каждого запуска нужны чистые тестовые базы.
 
 Примеры в [cars.http](cars.http) и [rentals.http](rentals.http) выполняются по порядку в HTTP-клиенте IntelliJ IDEA. Если тестовый клиент или автомобиль уже существует, измените почту, номер удостоверения и номер машины в примере.
+
+## Календарь занятости
+
+`GET /api/cars/{id}/calendar` возвращает текущие и будущие брони машины по дате начала. День возврата свободен. Если броней нет, ответом будет `[]`. Удалённая или неизвестная машина даёт `404`.
+
+Модуль автомобилей читает топик `rip6.rentals` в группе `rip6-car-calendar`. Ключ сообщения — идентификатор машины в виде строки. Поэтому события одной машины попадают в один раздел. В значении передаётся JSON без персональных данных клиента.
+
+```json
+{
+  "eventId": "e6ad58ce-884c-4caa-aa17-58da1c939145",
+  "type": "CarRented",
+  "rentalId": 15,
+  "carId": 7,
+  "startDate": "2030-07-01",
+  "endDate": "2030-07-05"
+}
+```
+
+| Событие | Изменение в календаре |
+| --- | --- |
+| `CarRented` | Появляется занятый период |
+| `CarReturned` | После возврата период исчезает |
+| `RentalCancelled` | Отменённая бронь освобождает даты |
+
+Получатель сохраняет события в `car_rental_events`. Ограничения на `event_id` и пару `(rental_id, event_type)` защищают от дублей. Если возврат или отмена пришли раньше бронирования, календарь всё равно считает эту аренду закрытой. Некорректный JSON или несовпадение ключа с `carId` пропускаются с записью в журнал.
+
+Обновление календаря происходит асинхронно. Для немедленной проверки дат используйте `GET /api/cars/{id}/status`. При оформлении аренды сервис проверяет занятость в транзакции PostgreSQL, поэтому задержка Kafka не даёт забронировать одну машину дважды.
+
+### Проверка календаря в PowerShell
+
+Во втором окне PowerShell из корня проекта задайте тот же `DB_PASSWORD`. Создайте машину, клиента и бронь на два дня с сегодняшней даты.
+
+```powershell
+$api = 'http://localhost:8080/api'
+$n = Get-Random -Minimum 100000 -Maximum 999999
+$car = @{brand='Kia'; model='Rio'; year=2021; registrationNumber="K$n"; carClass='Economy'; dailyRate=2500}
+$client = @{name='Anna'; email="anna$n@example.com"; driverLicenseNumber="DL$n"}
+$id = (Invoke-RestMethod "$api/cars" -Method Post -ContentType 'application/json' -Body ($car | ConvertTo-Json)).id
+$cid = (Invoke-RestMethod "$api/customers" -Method Post -ContentType 'application/json' -Body ($client | ConvertTo-Json)).id
+$today = (Get-Date).Date
+$dates = @{startDate=$today.ToString('yyyy-MM-dd'); endDate=$today.AddDays(2).ToString('yyyy-MM-dd')}
+$booking = @{carId=$id; customerId=$cid} + $dates
+$rid = (Invoke-RestMethod "$api/rentals" -Method Post -ContentType 'application/json' -Body ($booking | ConvertTo-Json)).id
+```
+
+В этой ветке сообщения для проверки получателя отправляются вручную. Передайте одну и ту же бронь дважды через консольный producer в контейнере Kafka.
+
+```powershell
+$event = @{eventId=[guid]::NewGuid().ToString(); type='CarRented'; carId=$id; rentalId=$rid} + $dates
+$line = "$id|" + ($event | ConvertTo-Json -Compress)
+@($line, $line) | docker compose exec -T kafka kafka-console-producer --bootstrap-server 127.0.0.1:9092 --topic rip6.rentals --property parse.key=true --property 'key.separator=|'
+(Invoke-WebRequest -UseBasicParsing "$api/cars/$id/calendar").Content
+```
+
+В календаре должна появиться одна запись с номером аренды `$rid`. Оформите возврат и отправьте второе событие.
+
+```powershell
+Invoke-RestMethod "$api/rentals/$rid/return" -Method Patch
+$event.eventId = [guid]::NewGuid().ToString()
+$event.type = 'CarReturned'
+$line = "$id|" + ($event | ConvertTo-Json -Compress)
+$line | docker compose exec -T kafka kafka-console-producer --bootstrap-server 127.0.0.1:9092 --topic rip6.rentals --property parse.key=true --property 'key.separator=|'
+(Invoke-WebRequest -UseBasicParsing "$api/cars/$id/calendar").Content
+```
+
+После обработки возврата календарь покажет `[]`. Если сообщение ещё в пути, повторите только запрос календаря.
 
 ## Кэширование в Redis
 
@@ -105,6 +173,7 @@ docker compose exec -T redis redis-cli EXISTS "rip6:rental:$rid" "rip6:customer:
 | GET | `/api/cars` | Получить список, при необходимости отфильтровать по марке, классу и датам |
 | GET | `/api/cars/{id}` | Получить карточку |
 | PUT | `/api/cars/{id}` | Полностью заменить данные карточки с сохранением статуса и занятых дат |
+| GET | `/api/cars/{id}/calendar` | Получить занятые периоды по событиям Kafka |
 | GET | `/api/cars/{id}/status` | Проверить статус и доступность на сегодня или на указанный период |
 | PATCH | `/api/cars/{id}/status` | Отправить машину на обслуживание или вернуть в прокат |
 | DELETE | `/api/cars/{id}` | Удалить автомобиль. Ответ 204 без тела |

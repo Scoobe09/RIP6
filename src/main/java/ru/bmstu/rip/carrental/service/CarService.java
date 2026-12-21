@@ -6,6 +6,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import ru.bmstu.rip.carrental.cache.RedisCache;
 import ru.bmstu.rip.carrental.dto.request.CarRequest;
+import ru.bmstu.rip.carrental.dto.response.BookedPeriod;
 import ru.bmstu.rip.carrental.dto.response.CarResponse;
 import ru.bmstu.rip.carrental.dto.response.CarStatusResponse;
 import ru.bmstu.rip.carrental.entity.Car;
@@ -13,6 +14,7 @@ import ru.bmstu.rip.carrental.entity.CarStatus;
 import ru.bmstu.rip.carrental.entity.DateRange;
 import ru.bmstu.rip.carrental.exception.CarNotFoundException;
 import ru.bmstu.rip.carrental.exception.ConflictException;
+import ru.bmstu.rip.carrental.repository.CarCalendarRepository;
 import ru.bmstu.rip.carrental.repository.CarRepository;
 import ru.bmstu.rip.carrental.repository.CarStatusRepository;
 import ru.bmstu.rip.carrental.repository.RentalRepository;
@@ -35,6 +37,7 @@ public class CarService {
     private final CarRepository cars;
     private final CarStatusRepository statuses;
     private final RentalRepository rentals;
+    private final CarCalendarRepository calendar;
     private final Clock clock;
     private final RedisCache cache;
     @Value("${cache.car-ttl}")
@@ -43,10 +46,11 @@ public class CarService {
     private Duration catalogTtl;
 
     public CarService(CarRepository cars, CarStatusRepository statuses, RentalRepository rentals,
-                      Clock clock, RedisCache cache) {
+                      CarCalendarRepository calendar, Clock clock, RedisCache cache) {
         this.cars = cars;
         this.statuses = statuses;
         this.rentals = rentals;
+        this.calendar = calendar;
         this.clock = clock;
         this.cache = cache;
     }
@@ -100,6 +104,11 @@ public class CarService {
         checkNoReservations(id);
         car.archive();
         cache.evictAfterCommit(carKey(id), CATALOG);
+    }
+
+    public List<BookedPeriod> getCalendar(long id) {
+        requireCar(id);
+        return calendar.findActive(id, LocalDate.now(clock));
     }
 
     public CarStatusResponse getStatus(long id, LocalDate startDate, LocalDate endDate) {
