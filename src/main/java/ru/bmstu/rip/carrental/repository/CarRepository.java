@@ -5,8 +5,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import ru.bmstu.rip.carrental.entity.Car;
-import ru.bmstu.rip.carrental.entity.CarStatus;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 
@@ -24,8 +24,12 @@ public interface CarRepository extends JpaRepository<Car, Long> {
             where c.archived = false
               and (:brand is null or lower(c.brand) = :brand)
               and (:carClass is null or lower(c.carClass) = :carClass)
-              and (:state is null or s.status = :state)
+              and (cast(:startDate as LocalDate) is null or (s.status = AVAILABLE and not exists (
+                  select r.id from Rental r
+                  where r.car = c and r.status = BOOKED
+                    and r.startDate < :endDate and r.endDate > :startDate
+              )))
             order by c.id
             """)
-    List<Car> search(String brand, String carClass, CarStatus.State state);
+    List<Car> search(String brand, String carClass, LocalDate startDate, LocalDate endDate);
 }

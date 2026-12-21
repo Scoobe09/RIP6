@@ -20,7 +20,6 @@ import java.time.LocalDate;
 import java.time.Year;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 
 import static ru.bmstu.rip.carrental.entity.CarStatus.State.AVAILABLE;
 import static ru.bmstu.rip.carrental.entity.CarStatus.State.MAINTENANCE;
@@ -63,10 +62,10 @@ public class CarService {
     }
 
     public List<CarResponse> findAll(String brand, String carClass, LocalDate startDate, LocalDate endDate) {
-        DateRange dates = startDate == null && endDate == null ? null : new DateRange(startDate, endDate);
-        Set<Long> busy = dates == null ? Set.of() : rentals.findBusyCarIds(dates.startDate(), dates.endDate());
-        return cars.search(normalize(brand), normalize(carClass), dates == null ? null : AVAILABLE).stream()
-                .filter(car -> !busy.contains(car.getId()))
+        if (startDate != null || endDate != null) {
+            DateRange.validate(startDate, endDate);
+        }
+        return cars.search(normalize(brand), normalize(carClass), startDate, endDate).stream()
                 .map(CarResponse::from)
                 .toList();
     }
