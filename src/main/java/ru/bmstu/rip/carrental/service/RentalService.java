@@ -15,6 +15,7 @@ import ru.bmstu.rip.carrental.entity.Rental;
 import ru.bmstu.rip.carrental.exception.ConflictException;
 import ru.bmstu.rip.carrental.exception.ResourceNotFoundException;
 import ru.bmstu.rip.carrental.repository.CustomerRepository;
+import ru.bmstu.rip.carrental.repository.RentalOutbox;
 import ru.bmstu.rip.carrental.repository.RentalRepository;
 import tools.jackson.core.type.TypeReference;
 
@@ -31,18 +32,20 @@ public class RentalService {
     private final CarService carService;
     private final Clock clock;
     private final RedisCache cache;
+    private final RentalOutbox outbox;
     @Value("${cache.rental-ttl}")
     private Duration rentalTtl;
     @Value("${cache.history-ttl}")
     private Duration historyTtl;
 
     public RentalService(RentalRepository rentals, CustomerRepository customers, CarService carService,
-                         Clock clock, RedisCache cache) {
+                         Clock clock, RedisCache cache, RentalOutbox outbox) {
         this.rentals = rentals;
         this.customers = customers;
         this.carService = carService;
         this.clock = clock;
         this.cache = cache;
+        this.outbox = outbox;
     }
 
     @Transactional
@@ -97,6 +100,7 @@ public class RentalService {
     }
 
     private RentalResponse afterChange(Rental rental) {
+        outbox.add(rental);
         cache.evictAfterCommit(rentalKey(rental.getId()), historyKey(rental.getCustomer().getId()));
         return RentalResponse.from(rental);
     }

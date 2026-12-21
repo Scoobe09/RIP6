@@ -1,6 +1,6 @@
 # Аренда автомобилей
 
-Лабораторная работа № 4, вариант 6. Модуль автомобилей получает события аренды из Kafka и строит календарь занятых дат.
+Лабораторная работа № 4, вариант 6. Модуль аренды отправляет в Kafka события бронирования, отмены и возврата. Модуль автомобилей по этим событиям обновляет календарь занятости.
 
 ## Запуск
 
@@ -59,6 +59,16 @@ Kafka запускается в режиме KRaft с одним брокеро�
 
 Обновление календаря происходит асинхронно. Для немедленной проверки дат используйте `GET /api/cars/{id}/status`. При оформлении аренды сервис проверяет занятость в транзакции PostgreSQL, поэтому задержка Kafka не даёт забронировать одну машину дважды.
 
+### Отправка событий
+
+Модуль аренды записывает изменения в `rentals` и событие в `rental_outbox` в одной транзакции PostgreSQL. При откате событие тоже исчезает. REST-запрос завершается после записи в базу, без ожидания ответа от Kafka.
+
+Раз в секунду отправитель выбирает до 25 сообщений. Блокировка `FOR UPDATE SKIP LOCKED` позволяет нескольким экземплярам приложения разбирать очередь. Для одной аренды сначала отправляется `CarRented`, затем отмена или возврат.
+
+После подтверждения брокера отправитель удаляет запись из очереди. Если Kafka недоступна, событие остаётся в PostgreSQL до следующей попытки. При сбое после отправки возможна повторная доставка с тем же `eventId`. Получатель обработает её без дублирования брони.
+
+При обновлении с предыдущей версии миграция `V4` помещает в очередь действующие и будущие брони, чтобы они появились в календаре.
+
 ### Проверка календаря в PowerShell
 
 Во втором окне PowerShell из корня проекта задайте тот же `DB_PASSWORD`. Создайте машину, клиента и бронь на два дня с сегодняшней даты.
@@ -76,27 +86,22 @@ $booking = @{carId=$id; customerId=$cid} + $dates
 $rid = (Invoke-RestMethod "$api/rentals" -Method Post -ContentType 'application/json' -Body ($booking | ConvertTo-Json)).id
 ```
 
-В этой ветке сообщения для проверки получателя отправляются вручную. Передайте одну и ту же бронь дважды через консольный producer в контейнере Kafka.
+После оформления брони приложение само отправит `CarRented`. Запросите календарь.
 
 ```powershell
-$event = @{eventId=[guid]::NewGuid().ToString(); type='CarRented'; carId=$id; rentalId=$rid} + $dates
-$line = "$id|" + ($event | ConvertTo-Json -Compress)
-@($line, $line) | docker compose exec -T kafka kafka-console-producer --bootstrap-server 127.0.0.1:9092 --topic rip6.rentals --property parse.key=true --property 'key.separator=|'
+Start-Sleep -Seconds 2
 (Invoke-WebRequest -UseBasicParsing "$api/cars/$id/calendar").Content
 ```
 
-В календаре должна появиться одна запись с номером аренды `$rid`. Оформите возврат и отправьте второе событие.
+В ответе появится один период с номером аренды `$rid`. Оформите возврат и проверьте календарь ещё раз.
 
 ```powershell
 Invoke-RestMethod "$api/rentals/$rid/return" -Method Patch
-$event.eventId = [guid]::NewGuid().ToString()
-$event.type = 'CarReturned'
-$line = "$id|" + ($event | ConvertTo-Json -Compress)
-$line | docker compose exec -T kafka kafka-console-producer --bootstrap-server 127.0.0.1:9092 --topic rip6.rentals --property parse.key=true --property 'key.separator=|'
+Start-Sleep -Seconds 2
 (Invoke-WebRequest -UseBasicParsing "$api/cars/$id/calendar").Content
 ```
 
-После обработки возврата календарь покажет `[]`. Если сообщение ещё в пути, повторите только запрос календаря.
+После обработки `CarReturned` ответом будет `[]`. Если обновление ещё не пришло, повторите только запрос календаря. Для проверки отмены создайте новую бронь и вызовите `PATCH /api/rentals/{id}/cancel`. Период исчезнет после события `RentalCancelled`.
 
 ## Кэширование в Redis
 
