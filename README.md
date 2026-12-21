@@ -1,6 +1,6 @@
 # Аренда автомобилей
 
-Лабораторная работа № 4, вариант 6. Модуль аренды отправляет в Kafka события бронирования, отмены и возврата. Модуль автомобилей по этим событиям обновляет календарь занятости.
+Лабораторная работа № 5, вариант 6. Сервис передаёт изменения календаря автомобиля через Project Reactor и Server-Sent Events.
 
 ## Запуск
 
@@ -31,6 +31,62 @@ Kafka запускается в режиме KRaft с одним брокеро�
 Без Docker можно использовать отдельные тестовые базы. Для PostgreSQL задайте `TEST_DB_URL`, `TEST_DB_USER`, `TEST_DB_PASSWORD` и `TEST_DB_DRIVER=org.postgresql.Driver`. Для Redis укажите `TEST_REDIS_HOST`, `TEST_REDIS_PORT` (по умолчанию `6379`) и при необходимости `TEST_REDIS_PASSWORD`. Для тестового брокера задайте `TEST_KAFKA_BOOTSTRAP_SERVERS`. Тесты создают отдельный топик со случайным именем. Для каждого запуска нужны чистые тестовые базы.
 
 Примеры в [cars.http](cars.http) и [rentals.http](rentals.http) выполняются по порядку в HTTP-клиенте IntelliJ IDEA. Если тестовый клиент или автомобиль уже существует, измените почту, номер удостоверения и номер машины в примере.
+
+## Обновления через Project Reactor
+
+При выборе дат клиенту удобно видеть изменения календаря сразу после оформления или отмены брони. Одно HTTP-соединение с Server-Sent Events (SSE) заменяет повторные запросы клиента.
+
+| Запрос | Результат |
+| --- | --- |
+| `GET /api/cars/{id}/calendar` | Один список занятых периодов в JSON |
+| `GET /api/cars/{id}/calendar/stream` | Поток событий `calendar` с полным списком периодов |
+
+Для разового ответа используется `Mono`, для потока обновлений — `Flux`. Первым событием приходит текущее состояние. После переподключения клиент снова получает актуальные данные. Пропущенные промежуточные события не воспроизводятся.
+
+Получатель Kafka сохраняет событие аренды и отправляет через Redis Pub/Sub сигнал об изменении календаря конкретной машины. Сигнал получают и другие экземпляры приложения. Данные для ответа читаются из PostgreSQL.
+
+JPA и JDBC работают синхронно. В `LiveUpdates` вызов `Mono.fromCallable` откладывает чтение до подписки, а `subscribeOn(Schedulers.boundedElastic())` переносит его на рабочий поток. `concatMap` выполняет чтения по очереди. Если сигналов слишком много, `onBackpressureLatest` оставляет последний ожидающий сигнал. `distinctUntilChanged` пропускает только изменившиеся данные.
+
+Каждые 15 секунд сервер отправляет служебный комментарий `keep-alive` и сверяет данные с базой на случай пропуска сигнала. Если Redis недоступен при подключении, остаётся периодическая проверка. Интервал задаётся в `stream.refresh-interval`.
+
+### Проверка в PowerShell
+
+Оставьте приложение запущенным. Во втором окне создайте машину и клиента, затем подготовьте даты аренды.
+
+```powershell
+$api = 'http://localhost:8080/api'
+$n = Get-Random -Minimum 100000 -Maximum 999999
+$car = @{brand='Kia'; model='Rio'; year=2021; registrationNumber="K$n"; carClass='Economy'; dailyRate=2500}
+$client = @{name='Anna'; email="anna$n@example.com"; driverLicenseNumber="DL$n"}
+$id = (Invoke-RestMethod "$api/cars" -Method Post -ContentType 'application/json' -Body ($car | ConvertTo-Json)).id
+$cid = (Invoke-RestMethod "$api/customers" -Method Post -ContentType 'application/json' -Body ($client | ConvertTo-Json)).id
+$today = (Get-Date).Date
+$dates = @{startDate=$today.ToString('yyyy-MM-dd'); endDate=$today.AddDays(2).ToString('yyyy-MM-dd')}
+$booking = @{carId=$id; customerId=$cid} + $dates
+"curl.exe -N $api/cars/$id/calendar/stream"
+```
+
+Скопируйте выведенную команду `curl.exe` в отдельное окно и оставьте его открытым. Опция `-N` отключает буферизацию вывода. Первая запись для новой машины выглядит так.
+
+```text
+event:calendar
+data:[]
+```
+
+В окне с переменными оформите бронь.
+
+```powershell
+$rid = (Invoke-RestMethod "$api/rentals" -Method Post -ContentType 'application/json' -Body ($booking | ConvertTo-Json)).id
+$rid
+```
+
+В календаре появится период с номером аренды `$rid`. Затем в окне с переменными оформите возврат.
+
+```powershell
+Invoke-RestMethod "$api/rentals/$rid/return" -Method Patch
+```
+
+После обработки события Kafka календарь снова покажет `[]`. Чтобы остановить просмотр календаря, нажмите `Ctrl+C`. Для проверки отмены создайте новую бронь и выполните `PATCH /api/rentals/{id}/cancel`.
 
 ## Календарь занятости
 
@@ -68,40 +124,6 @@ Kafka запускается в режиме KRaft с одним брокеро�
 После подтверждения брокера отправитель удаляет запись из очереди. Если Kafka недоступна, событие остаётся в PostgreSQL до следующей попытки. При сбое после отправки возможна повторная доставка с тем же `eventId`. Получатель обработает её без дублирования брони.
 
 При обновлении с предыдущей версии миграция `V4` помещает в очередь действующие и будущие брони, чтобы они появились в календаре.
-
-### Проверка календаря в PowerShell
-
-Во втором окне PowerShell из корня проекта задайте тот же `DB_PASSWORD`. Создайте машину, клиента и бронь на два дня с сегодняшней даты.
-
-```powershell
-$api = 'http://localhost:8080/api'
-$n = Get-Random -Minimum 100000 -Maximum 999999
-$car = @{brand='Kia'; model='Rio'; year=2021; registrationNumber="K$n"; carClass='Economy'; dailyRate=2500}
-$client = @{name='Anna'; email="anna$n@example.com"; driverLicenseNumber="DL$n"}
-$id = (Invoke-RestMethod "$api/cars" -Method Post -ContentType 'application/json' -Body ($car | ConvertTo-Json)).id
-$cid = (Invoke-RestMethod "$api/customers" -Method Post -ContentType 'application/json' -Body ($client | ConvertTo-Json)).id
-$today = (Get-Date).Date
-$dates = @{startDate=$today.ToString('yyyy-MM-dd'); endDate=$today.AddDays(2).ToString('yyyy-MM-dd')}
-$booking = @{carId=$id; customerId=$cid} + $dates
-$rid = (Invoke-RestMethod "$api/rentals" -Method Post -ContentType 'application/json' -Body ($booking | ConvertTo-Json)).id
-```
-
-После оформления брони приложение само отправит `CarRented`. Запросите календарь.
-
-```powershell
-Start-Sleep -Seconds 2
-(Invoke-WebRequest -UseBasicParsing "$api/cars/$id/calendar").Content
-```
-
-В ответе появится один период с номером аренды `$rid`. Оформите возврат и проверьте календарь ещё раз.
-
-```powershell
-Invoke-RestMethod "$api/rentals/$rid/return" -Method Patch
-Start-Sleep -Seconds 2
-(Invoke-WebRequest -UseBasicParsing "$api/cars/$id/calendar").Content
-```
-
-После обработки `CarReturned` ответом будет `[]`. Если обновление ещё не пришло, повторите только запрос календаря. Для проверки отмены создайте новую бронь и вызовите `PATCH /api/rentals/{id}/cancel`. Период исчезнет после события `RentalCancelled`.
 
 ## Кэширование в Redis
 
@@ -179,6 +201,7 @@ docker compose exec -T redis redis-cli EXISTS "rip6:rental:$rid" "rip6:customer:
 | GET | `/api/cars/{id}` | Получить карточку |
 | PUT | `/api/cars/{id}` | Полностью заменить данные карточки с сохранением статуса и занятых дат |
 | GET | `/api/cars/{id}/calendar` | Получить занятые периоды по событиям Kafka |
+| GET | `/api/cars/{id}/calendar/stream` | Следить за изменениями календаря по SSE |
 | GET | `/api/cars/{id}/status` | Проверить статус и доступность на сегодня или на указанный период |
 | PATCH | `/api/cars/{id}/status` | Отправить машину на обслуживание или вернуть в прокат |
 | DELETE | `/api/cars/{id}` | Удалить автомобиль. Ответ 204 без тела |

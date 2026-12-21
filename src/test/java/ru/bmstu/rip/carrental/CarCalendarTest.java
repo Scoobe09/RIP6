@@ -6,6 +6,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import ru.bmstu.rip.carrental.dto.request.CarRequest;
 import ru.bmstu.rip.carrental.dto.response.BookedPeriod;
 import ru.bmstu.rip.carrental.event.RentalEvent;
@@ -22,8 +23,10 @@ import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static ru.bmstu.rip.carrental.event.RentalEvent.Type.CarRented;
 import static ru.bmstu.rip.carrental.event.RentalEvent.Type.CarReturned;
@@ -52,6 +55,12 @@ class CarCalendarTest extends PostgresTest {
                 .get(15, TimeUnit.SECONDS);
     }
 
+    private ResultActions calendar(long car) throws Exception {
+        var result = mvc.perform(get("/api/cars/{id}/calendar", car))
+                .andExpect(request().asyncStarted()).andReturn();
+        return mvc.perform(asyncDispatch(result));
+    }
+
     private int count(long car) {
         return jdbc.queryForObject("SELECT count(*) FROM car_rental_events WHERE car_id = ?", Integer.class, car);
     }
@@ -66,7 +75,7 @@ class CarCalendarTest extends PostgresTest {
         send(event(CarRented, car, 90002, 5));
         await().atMost(Duration.ofSeconds(15)).until(() -> cars.getCalendar(car).size() == 2);
         assertEquals(2, count(car));
-        mvc.perform(get("/api/cars/{id}/calendar", car))
+        calendar(car)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].rentalId").value(90001))
                 .andExpect(jsonPath("$[0].startDate").value(booking.startDate().toString()))
@@ -105,10 +114,10 @@ class CarCalendarTest extends PostgresTest {
     @Test
     void calendarChecksCarIdAndHidesArchivedCars() throws Exception {
         long car = createCar("KA405");
-        mvc.perform(get("/api/cars/{id}/calendar", car))
+        calendar(car)
                 .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
         cars.delete(car);
-        mvc.perform(get("/api/cars/{id}/calendar", car)).andExpect(status().isNotFound());
-        mvc.perform(get("/api/cars/0/calendar")).andExpect(status().isBadRequest());
+        calendar(car).andExpect(status().isNotFound());
+        calendar(0).andExpect(status().isBadRequest());
     }
 }
